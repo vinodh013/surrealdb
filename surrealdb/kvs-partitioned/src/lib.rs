@@ -18,5 +18,9 @@
 //! layout is unchanged and does not pass through here.
 
 pub mod route;
+pub mod store;
+pub mod tx;
 
 pub use route::{Granularity, Route, namespace_dir, prefix_of, route, store_dir};
+pub use store::Stores;
+pub use tx::PartitionedTransaction;
