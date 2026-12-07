@@ -7,9 +7,11 @@
 //! rather than a scan of its data, and gives per-store backup, snapshot and
 //! compaction isolation.
 //!
-//! The split is as fine as a [`Granularity`] asks: per database sizes each
-//! database but opens a store for each, per namespace sizes each namespace with
-//! one store per tenant. Keys at or above the namespace level are held in one
+//! The split is as fine as a [`Granularity`] asks, and the database is the unit
+//! worth splitting on: a database's store nests beneath its namespace's directory,
+//! so a namespace's size is the sum of its databases' and costs nothing extra.
+//! Splitting per namespace instead yields only the coarser figure, and exists to
+//! bound the store count. Keys at or above the namespace level are held in one
 //! shared catalog store.
 //!
 //! This crate is experimental and is not wired into the server. The default
@@ -17,4 +19,4 @@
 
 pub mod route;
 
-pub use route::{Granularity, Route, prefix_of, route, store_dir};
+pub use route::{Granularity, Route, namespace_dir, prefix_of, route, store_dir};

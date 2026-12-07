@@ -12,21 +12,32 @@
 //! Ids are big-endian, so a prefix comparison orders by id and a database's keys
 //! form one contiguous run.
 //!
-//! How finely those runs are split into stores is a [`Granularity`]: one store per
-//! database sizes each database from the filesystem, one store per namespace sizes
-//! each namespace while keeping the store count down. Both are the same routing
-//! function at different depths.
+//! How finely those runs are split into stores is a [`Granularity`], and both
+//! settings are the same routing function at different depths.
+//!
+//! The database is the unit worth splitting on. A database's store is kept beneath
+//! its namespace's directory ([`store_dir`]), so summing a namespace's directory
+//! answers for the namespace without any extra bookkeeping: splitting per database
+//! yields both figures, while splitting per namespace yields only the coarser one.
+//! Per-namespace therefore trades a figure away purely to open fewer stores, and
+//! is the setting for a deployment that bills a tenant rather than a database.
 
 /// How finely the keyspace is split into stores.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Granularity {
-	/// One store per database. A database's size is a filesystem read; the store
+	/// One store per database — the default.
+	///
+	/// A database's size is a filesystem read, and a namespace's is the sum of its
+	/// databases', which costs nothing extra because the stores nest. The store
 	/// count is the number of databases.
 	#[default]
 	Database,
-	/// One store per namespace, its databases sharing it. A namespace's size is a
-	/// filesystem read, a single database's is not; the store count is the number
-	/// of namespaces.
+	/// One store per namespace, its databases sharing it.
+	///
+	/// A namespace's size is a filesystem read; a single database's is not, and
+	/// must be measured the way it is under the shared layout. Opens one store per
+	/// tenant instead of one per database, so it exists to bound the store count
+	/// where no figure is needed below the tenant.
 	Namespace,
 }
 
@@ -105,12 +116,25 @@ pub fn prefix_of(route: Route) -> Vec<u8> {
 /// Where a store is kept, relative to the datastore's directory.
 ///
 /// Ids rather than names, so renaming a namespace or database moves no data.
+///
+/// A database's directory is always beneath its namespace's
+/// ([`namespace_dir`]), which is what lets a namespace's size be read as the sum
+/// of its databases'. Anything that changes this layout must preserve that
+/// nesting or the rollup stops holding.
 pub fn store_dir(route: Route) -> String {
 	match route {
 		Route::Catalog => "catalog".to_string(),
-		Route::Namespace(ns) => format!("ns/{ns:08}"),
-		Route::Database(ns, db) => format!("ns/{ns:08}/db/{db:08}"),
+		Route::Namespace(ns) => namespace_dir(ns),
+		Route::Database(ns, db) => format!("{}/db/{db:08}", namespace_dir(ns)),
 	}
+}
+
+/// The directory holding everything belonging to namespace `ns`.
+///
+/// Summing it answers for the namespace, whatever granularity its stores were
+/// split at.
+pub fn namespace_dir(ns: u32) -> String {
+	format!("ns/{ns:08}")
 }
 
 #[cfg(test)]
@@ -188,6 +212,35 @@ mod tests {
 		assert_eq!(store_dir(Route::Namespace(1)), "ns/00000001");
 		assert_eq!(store_dir(Route::Database(1, 0)), "ns/00000001/db/00000000");
 		assert_ne!(store_dir(Route::Database(1, 0)), store_dir(Route::Database(0, 1)));
+	}
+
+	#[test]
+	fn every_database_store_nests_under_its_namespace() {
+		// The rollup — a namespace's size as the sum of its databases' — holds only
+		// while every database's directory sits beneath its namespace's.
+		for ns in [0u32, 1, 7, 4_294_967_295] {
+			let parent = namespace_dir(ns);
+			for db in [0u32, 1, 99, 4_294_967_295] {
+				let child = store_dir(Route::Database(ns, db));
+				assert!(
+					child.starts_with(&format!("{parent}/")),
+					"{child} is not beneath {parent}"
+				);
+			}
+			assert_eq!(store_dir(Route::Namespace(ns)), parent);
+		}
+	}
+
+	#[test]
+	fn one_namespace_never_nests_under_another() {
+		// Rolling a namespace up must not pick up a different namespace's stores,
+		// which zero-padding to a fixed width is what guarantees.
+		let a = namespace_dir(1);
+		for other in [11u32, 100, 1_000] {
+			let b = namespace_dir(other);
+			assert!(!b.starts_with(&format!("{a}/")), "{b} nests under {a}");
+			assert!(!b.starts_with(&a) || b == a, "{b} shares a prefix with {a}");
+		}
 	}
 
 	#[test]
