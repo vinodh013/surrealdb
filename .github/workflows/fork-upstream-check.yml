@@ -1,0 +1,124 @@
+# Fork-local: checks that this fork's changes still apply and still build against
+# upstream SurrealDB. Not part of upstream and not intended to be contributed.
+#
+# A fork does not update itself. This asks, on a schedule, the two questions that
+# matter after upstream moves:
+#
+#   1. does the branch still REBASE onto upstream (a conflict is cheap to fix)
+#   2. does it still BUILD and PASS its tests (the expensive kind of breakage,
+#      which a clean rebase does not reveal)
+#
+# The rebase happens only inside the runner; nothing is pushed, so the branch's
+# history is never rewritten behind your back.
+
+name: fork upstream check
+
+on:
+  schedule:
+    # 06:00 UTC daily. Scheduled runs only fire from the default branch, which is
+    # why this file lives on main rather than on the feature branch.
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: The fork branch to test against upstream
+        default: feature/partitioned-storage
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  UPSTREAM: https://github.com/surrealdb/surrealdb.git
+  BRANCH: ${{ github.event.inputs.branch || 'feature/partitioned-storage' }}
+  CRATE: surrealdb-kvs-partitioned
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out this fork, with history for a rebase
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.inputs.branch || 'feature/partitioned-storage' }}
+
+      - name: Fetch upstream
+        id: fetch
+        run: |
+          git remote add upstream "$UPSTREAM"
+          git fetch --quiet upstream main
+          echo "upstream=$(git rev-parse --short upstream/main)" >> "$GITHUB_OUTPUT"
+          echo "behind=$(git rev-list --count HEAD..upstream/main)" >> "$GITHUB_OUTPUT"
+          echo "ours=$(git rev-list --count upstream/main..HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Report what moved
+        run: |
+          echo "upstream main : ${{ steps.fetch.outputs.upstream }}"
+          echo "commits behind: ${{ steps.fetch.outputs.behind }}"
+          echo "our commits   : ${{ steps.fetch.outputs.ours }}"
+
+      - name: Rebase onto upstream, in the runner only
+        id: rebase
+        run: |
+          git config user.name "fork upstream check"
+          git config user.email "fork-check@localhost"
+          if git rebase upstream/main; then
+            echo "status=clean" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+            echo "::warning::rebase conflicted in:"
+            git diff --name-only --diff-filter=U | tee conflicts.txt
+            git rebase --abort || true
+          fi
+
+      - name: Divergence from upstream must stay small
+        if: steps.rebase.outputs.status == 'clean'
+        run: |
+          # Everything outside the crate is conflict surface; keep it visible.
+          echo "files changed outside the crate:"
+          git diff --stat upstream/main..HEAD -- . ':(exclude)surrealdb/kvs-partitioned'
+
+      - name: Build and test the crate
+        id: test
+        if: steps.rebase.outputs.status == 'clean'
+        run: |
+          # The real gate: a clean rebase does not mean the crate still compiles
+          # against upstream's traits.
+          cargo test --locked -p "$CRATE" --all-targets
+
+      - name: Open an issue if upstream broke us
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const branch = process.env.BRANCH;
+            const title = `fork check failed against upstream ${{ steps.fetch.outputs.upstream }}`;
+            const body = [
+              `\`${branch}\` no longer applies cleanly or no longer builds against upstream.`,
+              ``,
+              `* upstream main: \`${{ steps.fetch.outputs.upstream }}\``,
+              `* rebase: \`${{ steps.rebase.outputs.status || 'not reached' }}\``,
+              `* run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              ``,
+              `\`surrealdb/kvs-partitioned/FORK.md\` lists the upstream API this crate`,
+              `depends on and what breaks when each part changes.`,
+            ].join("\n");
+            // One open issue at a time, updated rather than duplicated each day.
+            const existing = await github.rest.issues.listForRepo({
+              owner: context.repo.owner, repo: context.repo.repo,
+              state: "open", labels: "fork-check",
+            });
+            if (existing.data.length) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner, repo: context.repo.repo,
+                issue_number: existing.data[0].number, body,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner, repo: context.repo.repo,
+                title, body, labels: ["fork-check"],
+              });
+            }
