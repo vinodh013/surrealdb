@@ -8046,6 +8046,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "surrealdb-kvs-partitioned"
+version = "4.1.0-nightly"
+dependencies = [
+ "parking_lot",
+ "surrealdb-cnf",
+ "surrealdb-kvs",
+ "surrealdb-kvs-surrealkv",
+ "tracing",
+]
+
+[[package]]
 name = "surrealdb-kvs-surrealkv"
 version = "4.1.0-nightly"
 dependencies = [
