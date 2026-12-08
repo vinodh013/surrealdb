@@ -81,6 +81,15 @@ jobs:
           echo "files changed outside the crate:"
           git diff --stat upstream/main..HEAD -- . ':(exclude)surrealdb/kvs-partitioned'
 
+      - name: Whole workspace must still compile
+        if: steps.rebase.outputs.status == 'clean'
+        run: |
+          # Testing only this crate would stay green while the change broke the
+          # rest of SurrealDB. Upstream's own CI cannot run here — most of its
+          # jobs ask for organisation runners — so the workspace check has to
+          # happen in this workflow or nowhere.
+          cargo check --locked --workspace --all-targets
+
       - name: Build and test the crate
         id: test
         if: steps.rebase.outputs.status == 'clean'
