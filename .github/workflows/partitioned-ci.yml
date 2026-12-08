@@ -1,0 +1,78 @@
+# Fork-local CI for the partitioned storage layout.
+#
+# Upstream's own `ci.yml` cannot run here: 42 of its 48 jobs ask for runners that
+# only exist inside the SurrealDB organisation, so on a fork it queues forever
+# rather than reporting anything. This runs the part that matters for this change
+# on a standard runner, on every push, so the tests are visible rather than taken
+# on trust.
+#
+# Kept on this branch and not on `feature/partitioned-storage`, which holds only
+# commits that could be proposed upstream as they stand.
+
+name: partitioned
+
+on:
+  push:
+    branches: ["fork/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  # A newer push supersedes an older run of the same branch.
+  group: partitioned-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain the repository pins
+        run: |
+          # rust-toolchain.toml is honoured automatically; this reports what ran.
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: partitioned
+
+      - name: Formatting
+        run: cargo fmt -p surrealdb-kvs-partitioned -- --check
+
+      - name: Clippy
+        run: |
+          cargo clippy --locked -p surrealdb-kvs-partitioned --all-targets -- -D warnings
+          cargo clippy --locked -p surrealdb-kvs-any --features kv-partitioned -- -D warnings
+
+      - name: Unit tests, routing against real keys, and the scheme
+        run: |
+          cargo test --locked -p surrealdb-kvs-partitioned --lib
+          cargo test --locked -p surrealdb-kvs-partitioned --test real_keys
+          cargo test --locked -p surrealdb-kvs-partitioned --test routing_tx
+          cargo test --locked -p surrealdb-kvs-partitioned --test scheme
+
+      - name: SurrealDB's backend conformance suite
+        run: |
+          # The gate: the contract every storage backend owes its caller, run
+          # against both split depths. 230 tests.
+          cargo test --locked -p surrealdb-kvs-partitioned --test conformance
+
+      - name: The whole workspace must still compile
+        run: |
+          # Testing one crate would stay green while the change broke the rest.
+          cargo check --locked --workspace --all-targets
+
+      - name: The server must build with the feature, and without it
+        run: |
+          cargo check --locked --no-default-features \
+            --features storage-mem,storage-surrealkv,storage-partitioned,http
+          # And the default build must be unaffected by the feature existing.
+          cargo check --locked --no-default-features \
+            --features storage-mem,storage-surrealkv,http
