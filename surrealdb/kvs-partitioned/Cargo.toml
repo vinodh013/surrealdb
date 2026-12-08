@@ -23,5 +23,14 @@ surrealdb-kvs-surrealkv = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
+[dev-dependencies]
+surrealdb-kvs-test = { workspace = true }
+temp-dir = { workspace = true }
+
+[[test]]
+name = "conformance"
+path = "tests/conformance.rs"
+harness = false
+
 [lints]
 workspace = true

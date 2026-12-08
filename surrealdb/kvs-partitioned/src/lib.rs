@@ -17,10 +17,12 @@
 //! This crate is experimental and is not wired into the server. The default
 //! layout is unchanged and does not pass through here.
 
+pub mod builder;
 pub mod route;
 pub mod store;
 pub mod tx;
 
+pub use builder::PartitionedDatastore;
 pub use route::{Granularity, Route, namespace_dir, prefix_of, route, store_dir};
 pub use store::Stores;
 pub use tx::PartitionedTransaction;

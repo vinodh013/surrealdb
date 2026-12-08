@@ -38,6 +38,13 @@ pub struct Stores {
 	/// range scan consults this so it can reach a database that no transaction
 	/// has touched in this process's lifetime.
 	known: Mutex<BTreeMap<Route, ()>>,
+	/// Whether a locked read conflicts only with writes, as the stores' engine
+	/// reports it.
+	///
+	/// A property of the engine rather than of a transaction, but only readable
+	/// through one, so it is read once here. Every store runs the same engine, so
+	/// one store's answer is every store's.
+	shared_locked_reads: bool,
 }
 
 impl Stores {
@@ -57,11 +64,31 @@ impl Stores {
 			granularity,
 			open: Mutex::new(BTreeMap::new()),
 			known: Mutex::new(known),
+			shared_locked_reads: false,
 		});
 		// The catalog store is on every transaction's path, so it is opened eagerly
 		// rather than paying for a lazy open on the first query.
-		stores.store(Route::Catalog).await?;
-		Ok(stores)
+		let catalog = stores.store(Route::Catalog).await?;
+		// Read the engine's locked-read semantics once, through a transaction
+		// opened for no other purpose.
+		let (probe, _) = catalog.new_transaction(TransactionType::Read).await?;
+		let shared = probe.shared_locked_reads();
+		probe.cancel().await?;
+		// `shared_locked_reads` is set after the probe, so the field is rebuilt
+		// rather than mutated through the `Arc`.
+		Ok(Arc::new(Self {
+			root: stores.root.clone(),
+			config: stores.config.clone(),
+			granularity: stores.granularity,
+			open: Mutex::new(std::mem::take(&mut *stores.open.lock())),
+			known: Mutex::new(std::mem::take(&mut *stores.known.lock())),
+			shared_locked_reads: shared,
+		}))
+	}
+
+	/// Whether a locked read conflicts only with writes ([`Transactable::shared_locked_reads`]).
+	pub fn shared_locked_reads(&self) -> bool {
+		self.shared_locked_reads
 	}
 
 	/// How finely this datastore splits its keyspace.

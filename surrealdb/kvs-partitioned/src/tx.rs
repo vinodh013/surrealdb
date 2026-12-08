@@ -48,6 +48,13 @@ pub struct PartitionedTransaction {
 	/// The store this transaction has written to, if any. A write to a second
 	/// store is refused.
 	wrote_to: Mutex<Option<Route>>,
+	/// Savepoints outstanding on this transaction.
+	///
+	/// A savepoint is taken before it is known which stores the transaction will
+	/// touch, so a store opened afterwards has none of them and could not roll
+	/// back. The depth is kept here and replayed onto each store as it opens, so
+	/// every store carries the same savepoint stack however late it joins.
+	savepoints: Mutex<u32>,
 }
 
 impl PartitionedTransaction {
@@ -58,6 +65,7 @@ impl PartitionedTransaction {
 			done: AtomicBool::new(false),
 			open: Mutex::new(BTreeMap::new()),
 			wrote_to: Mutex::new(None),
+			savepoints: Mutex::new(0),
 		}
 	}
 
@@ -87,6 +95,12 @@ impl PartitionedTransaction {
 			TransactionType::Read
 		};
 		let fresh: Arc<dyn Transactable> = Arc::from(self.stores.transaction(route, kind).await?);
+		// Bring the new store up to the savepoint depth the transaction already
+		// holds, before it is visible to anything that might roll back.
+		let depth = *self.savepoints.lock();
+		for _ in 0..depth {
+			fresh.new_save_point().await?;
+		}
 		let mut open = self.open.lock();
 		// A concurrent opener wins; its transaction is the one this one must use,
 		// or the two would see different snapshots of the same store.
@@ -141,11 +155,17 @@ impl PartitionedTransaction {
 	}
 
 	/// Read a range from every store it overlaps and merge in key order.
+	///
+	/// `reverse` is the order the caller asked for, and `skip` counts in that
+	/// order: a reverse read skipping two skips the two highest keys, not the two
+	/// lowest. Merging ascending and reversing afterwards would skip the wrong
+	/// end, so the order is applied before the skip.
 	async fn gather<T, F>(
 		&self,
 		rng: KeyRange<'_>,
 		limit: u32,
 		skip: u32,
+		reverse: bool,
 		each: F,
 	) -> Result<Vec<T>>
 	where
@@ -172,7 +192,13 @@ impl PartitionedTransaction {
 			let part = each(tx, owned.clone(), want).await?;
 			merged.extend(part);
 		}
-		merged.sort_by(|a, b| a.0.cmp(&b.0));
+		// Ordered as the caller asked before the skip is applied: a reverse read
+		// skipping two drops the two highest keys, not the two lowest.
+		if reverse {
+			merged.sort_by(|a, b| b.0.cmp(&a.0));
+		} else {
+			merged.sort_by(|a, b| a.0.cmp(&b.0));
+		}
 		Ok(merged.into_iter().skip(skip as usize).take(limit as usize).map(|(_, v)| v).collect())
 	}
 }
@@ -218,18 +244,27 @@ impl Transactable for PartitionedTransaction {
 			let target = *self.wrote_to.lock();
 			let opened: Vec<(Route, Arc<dyn Transactable>)> =
 				self.open.lock().iter().map(|(r, t)| (*r, Arc::clone(t))).collect();
-			// Exactly one store can hold writes, so the commit is that store's and
-			// is atomic by its own guarantee. Every other store was read from, and
-			// its transaction is cancelled.
-			let mut result = Ok(());
-			for (r, tx) in opened {
-				if Some(r) == target {
-					result = tx.commit().await;
-				} else {
-					let _ = tx.cancel().await;
+			// Every store this transaction touched is committed, not only the one it
+			// wrote to: a locked read registers against the store holding its key,
+			// and cancelling that store would swallow the conflict the read exists
+			// to report.
+			//
+			// The stores that were only read from go first, so a conflict among them
+			// is reported before anything is written. At most one store holds writes
+			// (claim_write enforces it), so the single write commit is last and is
+			// atomic by that store's own guarantee.
+			for (r, tx) in &opened {
+				if Some(*r) != target {
+					tx.commit().await?;
 				}
 			}
-			result
+			match target {
+				Some(t) => match opened.iter().find(|(r, _)| *r == t) {
+					Some((_, tx)) => tx.commit().await,
+					None => Ok(()),
+				},
+				None => Ok(()),
+			}
 		})
 	}
 
@@ -251,6 +286,23 @@ impl Transactable for PartitionedTransaction {
 			let owned = Key::from(key.as_ref().to_vec());
 			tx.get(owned, version).await
 		})
+	}
+
+	fn getu<'a>(&'a self, key: Key<'a>) -> BoxFut<'a, Result<Option<Val>>> {
+		Box::pin(async move {
+			self.check_open()?;
+			// A locked read registers against the store holding the key, which is
+			// also the store any conflicting write would go to, so the registration
+			// means the same thing as it does on an unpartitioned datastore.
+			let r = route(key.as_ref(), self.stores.granularity());
+			let tx = self.tx(r).await?;
+			let owned = Key::from(key.as_ref().to_vec());
+			tx.getu(owned).await
+		})
+	}
+
+	fn shared_locked_reads(&self) -> bool {
+		self.stores.shared_locked_reads()
 	}
 
 	fn set<'a>(&'a self, key: Key<'a>, val: Val) -> BoxFut<'a, Result<()>> {
@@ -319,7 +371,7 @@ impl Transactable for PartitionedTransaction {
 		Box::pin(async move {
 			self.check_open()?;
 			let keys = self
-				.gather(rng, limit, skip, move |tx, r, want| {
+				.gather(rng, limit, skip, false, move |tx, r, want| {
 					Box::pin(async move {
 						let res = tx.keys(r, want, 0, version).await?;
 						Ok(res.keys.into_iter().map(|k| (k.clone(), k)).collect())
@@ -343,17 +395,16 @@ impl Transactable for PartitionedTransaction {
 	) -> BoxFut<'a, Result<KeysResult>> {
 		Box::pin(async move {
 			self.check_open()?;
-			// Gathered ascending then reversed: the merge needs one key order, and
-			// the backends' own reverse scans would each be reversed separately.
-			let mut keys = self
-				.gather(rng, limit, skip, move |tx, r, want| {
+			// Each store is asked for its own highest keys, and the merge is ordered
+			// descending before the skip, so the skip drops the highest.
+			let keys = self
+				.gather(rng, limit, skip, true, move |tx, r, want| {
 					Box::pin(async move {
 						let res = tx.keysr(r, want, 0, version).await?;
 						Ok(res.keys.into_iter().map(|k| (k.clone(), k)).collect())
 					})
 				})
 				.await?;
-			keys.reverse();
 			let key_bytes = keys.iter().map(|k: &Vec<u8>| k.len() as u64).sum();
 			Ok(KeysResult {
 				keys,
@@ -372,7 +423,7 @@ impl Transactable for PartitionedTransaction {
 		Box::pin(async move {
 			self.check_open()?;
 			let values = self
-				.gather(rng, limit, skip, move |tx, r, want| {
+				.gather(rng, limit, skip, false, move |tx, r, want| {
 					Box::pin(async move {
 						let res = tx.scan(r, want, 0, version).await?;
 						Ok(res.values.into_iter().map(|(k, v)| (k.clone(), (k, v))).collect())
@@ -392,15 +443,14 @@ impl Transactable for PartitionedTransaction {
 	) -> BoxFut<'a, Result<ScanResult>> {
 		Box::pin(async move {
 			self.check_open()?;
-			let mut values = self
-				.gather(rng, limit, skip, move |tx, r, want| {
+			let values = self
+				.gather(rng, limit, skip, true, move |tx, r, want| {
 					Box::pin(async move {
 						let res = tx.scanr(r, want, 0, version).await?;
 						Ok(res.values.into_iter().map(|(k, v)| (k.clone(), (k, v))).collect())
 					})
 				})
 				.await?;
-			values.reverse();
 			Ok(tally(values))
 		})
 	}
@@ -408,12 +458,12 @@ impl Transactable for PartitionedTransaction {
 	fn new_save_point(&self) -> BoxFut<'_, Result<()>> {
 		Box::pin(async move {
 			self.check_writeable()?;
-			// Applied to every store already open, and to one opened later by the
-			// write that needs it, since only one store can hold writes.
 			let txs: Vec<Arc<dyn Transactable>> = self.open.lock().values().cloned().collect();
 			for tx in txs {
 				tx.new_save_point().await?;
 			}
+			// Recorded so a store opened after this point is given the same stack.
+			*self.savepoints.lock() += 1;
 			Ok(())
 		})
 	}
@@ -421,10 +471,15 @@ impl Transactable for PartitionedTransaction {
 	fn release_last_save_point(&self) -> BoxFut<'_, Result<()>> {
 		Box::pin(async move {
 			self.check_writeable()?;
+			// Releasing with none outstanding is accepted, so the depth is only
+			// decremented when there was one to release; the stores are asked
+			// either way and report their own view.
 			let txs: Vec<Arc<dyn Transactable>> = self.open.lock().values().cloned().collect();
 			for tx in txs {
 				tx.release_last_save_point().await?;
 			}
+			let mut depth = self.savepoints.lock();
+			*depth = depth.saturating_sub(1);
 			Ok(())
 		})
 	}
@@ -432,10 +487,17 @@ impl Transactable for PartitionedTransaction {
 	fn rollback_to_save_point(&self) -> BoxFut<'_, Result<()>> {
 		Box::pin(async move {
 			self.check_writeable()?;
+			// Unlike a release, a rollback with nothing outstanding is an error, and
+			// must be reported even when no store has been touched yet.
+			if *self.savepoints.lock() == 0 {
+				return Err(Error::NoSavepoint);
+			}
 			let txs: Vec<Arc<dyn Transactable>> = self.open.lock().values().cloned().collect();
 			for tx in txs {
 				tx.rollback_to_save_point().await?;
 			}
+			let mut depth = self.savepoints.lock();
+			*depth = depth.saturating_sub(1);
 			Ok(())
 		})
 	}
