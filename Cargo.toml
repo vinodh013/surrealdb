@@ -23,6 +23,7 @@ members = [
     "surrealdb/kvs",
     "surrealdb/kvs-any",
     "surrealdb/kvs-mem",
+    "surrealdb/kvs-partitioned",
     "surrealdb/kvs-surrealkv",
     "surrealdb/kvs-test",
     "surrealdb/mcp",
@@ -111,6 +112,7 @@ surrealdb-kvs = { version = "4.1.0-nightly", path = "surrealdb/kvs" }
 surrealdb-kvs-any = { version = "4.1.0-nightly", path = "surrealdb/kvs-any", default-features = false }
 surrealdb-kvs-mem = { version = "4.1.0-nightly", path = "surrealdb/kvs-mem" }
 surrealdb-kvs-surrealkv = { version = "4.1.0-nightly", path = "surrealdb/kvs-surrealkv" }
+surrealdb-kvs-partitioned = { version = "4.1.0-nightly", path = "surrealdb/kvs-partitioned" }
 # The shared behaviour suite for key-value store backends. Published so that backends outside
 # this repository can run it against themselves.
 surrealdb-kvs-test = { version = "4.1.0-nightly", path = "surrealdb/kvs-test" }
