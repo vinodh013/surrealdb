@@ -24,8 +24,14 @@ tracing = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [dev-dependencies]
+surrealdb-kvs-any = { workspace = true, features = ["kv-partitioned"] }
 surrealdb-kvs-test = { workspace = true }
 temp-dir = { workspace = true }
+tokio-util = { workspace = true }
+
+[[test]]
+name = "scheme"
+path = "tests/scheme.rs"
 
 [[test]]
 name = "conformance"

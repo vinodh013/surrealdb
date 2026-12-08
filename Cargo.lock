@@ -8025,6 +8025,7 @@ dependencies = [
  "surrealdb-cnf",
  "surrealdb-kvs",
  "surrealdb-kvs-mem",
+ "surrealdb-kvs-partitioned",
  "surrealdb-kvs-surrealkv",
  "surrealdb-kvs-test",
  "temp-dir",
@@ -8052,10 +8053,12 @@ dependencies = [
  "parking_lot",
  "surrealdb-cnf",
  "surrealdb-kvs",
+ "surrealdb-kvs-any",
  "surrealdb-kvs-surrealkv",
  "surrealdb-kvs-test",
  "temp-dir",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 

@@ -58,6 +58,12 @@ kv-surrealkv = [
     "dep:tempfile",
     "dep:ext-sort",
 ]
+# Experimental: one physical store per database, reached by the
+# `partitioned://` connection path. Implies kv-surrealkv, which its stores use.
+kv-partitioned = [
+    "surrealdb-kvs-any/kv-partitioned",
+    "kv-surrealkv",
+]
 scripting = ["dep:js", "surrealdb-expr/scripting"]
 # Bake the CJK segmentation dictionaries into the binary, so
 # `TOKENIZERS SEGMENT(...)` works with no files on disk. Adds roughly 150 MB

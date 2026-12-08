@@ -27,6 +27,8 @@ impl Backends<'static> {
 		backends.register(MemProvider);
 		#[cfg(feature = "kv-surrealkv")]
 		backends.register(SurrealKvProvider);
+		#[cfg(feature = "kv-partitioned")]
+		backends.register(PartitionedProvider);
 		backends
 	}
 }
@@ -99,6 +101,43 @@ impl BackendProvider for SurrealKvProvider {
 			// Initialise the storage engine
 			let v = crate::surrealkv::Datastore::new(ctx.path, config).await?;
 			info!(target: TARGET, "Started surrealkv kvs store");
+			Ok(Box::new(v) as Box<dyn TransactionBuilder>)
+		})
+	}
+}
+
+/// Provider for the experimental partitioned layout: one store per database, or
+/// per namespace, instead of one store for the whole keyspace.
+///
+/// The layout a datastore was created with comes from its own connection path,
+/// so it is opened the same way next time without an operator having to pass a
+/// matching flag:
+///
+/// ```text
+/// partitioned://data                          one store per database
+/// partitioned://data?granularity=namespace    one store per namespace
+/// ```
+///
+/// A database's size is then the size of its directory rather than a scan of its
+/// data, and because a database's store sits beneath its namespace's, a
+/// namespace's size is the sum of its databases'.
+#[cfg(feature = "kv-partitioned")]
+struct PartitionedProvider;
+
+#[cfg(feature = "kv-partitioned")]
+impl BackendProvider for PartitionedProvider {
+	fn schemes(&self) -> &[&'static str] {
+		&["partitioned"]
+	}
+
+	fn connect<'a>(
+		&'a self,
+		ctx: ConnectContext<'a>,
+	) -> BoxFut<'a, Result<Box<dyn TransactionBuilder>>> {
+		Box::pin(async move {
+			let v = surrealdb_kvs_partitioned::PartitionedDatastore::open(ctx.path, &ctx.config)
+				.await?;
+			info!(target: TARGET, "Started partitioned kvs store");
 			Ok(Box::new(v) as Box<dyn TransactionBuilder>)
 		})
 	}

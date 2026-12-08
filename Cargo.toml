@@ -417,6 +417,7 @@ scripting = ["surrealdb-server/scripting"]
 surrealism = ["surrealdb-server/surrealism"]
 storage-mem = ["surrealdb-server/storage-mem"]
 storage-surrealkv = ["surrealdb-server/storage-surrealkv"]
+storage-partitioned = ["surrealdb-server/storage-partitioned"]
 # GraphQL API support
 graphql = ["surrealdb-server/graphql"]
 # GQL (ISO/IEC 39075) API support

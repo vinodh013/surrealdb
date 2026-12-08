@@ -41,6 +41,7 @@ protocol-grpc = [
 # engine crate is the only route from the SDK to the database core.
 kv-mem = ["dep:surrealdb-engine-local", "surrealdb-engine-local/kv-mem", "tokio/time"]
 kv-surrealkv = ["dep:surrealdb-engine-local", "surrealdb-engine-local/kv-surrealkv", "tokio/time"]
+kv-partitioned = ["kv-surrealkv", "surrealdb-engine-local/kv-partitioned"]
 scripting = ["surrealdb-engine-local/scripting"]
 http = ["surrealdb-engine-local/http"]
 # Embedded CJK segmentation dictionaries. Without this an embedded engine

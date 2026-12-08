@@ -19,12 +19,16 @@ categories.workspace = true
 observability = ["surrealdb-kvs-mem?/observability"]
 kv-mem = ["dep:surrealdb-kvs-mem"]
 kv-surrealkv = ["dep:surrealdb-kvs-surrealkv"]
+# Experimental: one physical store per database, so a database's size is a
+# filesystem read. Off by default; the shared layout is unchanged.
+kv-partitioned = ["dep:surrealdb-kvs-partitioned", "kv-surrealkv"]
 
 [dependencies]
 surrealdb-cnf = { workspace = true }
 surrealdb-kvs = { workspace = true }
 surrealdb-kvs-mem = { workspace = true, optional = true }
 surrealdb-kvs-surrealkv = { workspace = true, optional = true }
+surrealdb-kvs-partitioned = { workspace = true, optional = true }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
 

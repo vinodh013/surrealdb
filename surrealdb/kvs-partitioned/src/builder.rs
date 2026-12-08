@@ -35,6 +35,15 @@ impl PartitionedDatastore {
 		})
 	}
 
+	/// Open the datastore described by a connection path's configuration.
+	///
+	/// The layout comes from the path's own query parameters, so a datastore is
+	/// opened the way it was created without the operator having to remember.
+	pub async fn open(path: &str, map: &surrealdb_cnf::ConfigMap) -> Result<Self> {
+		let partitioned: crate::cnf::PartitionedConfig = map.load();
+		Self::new(path, map.load::<SurrealKvConfig>(), partitioned.granularity).await
+	}
+
 	/// The stores this datastore is made of.
 	pub fn stores(&self) -> &Arc<Stores> {
 		&self.stores

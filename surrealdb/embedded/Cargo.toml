@@ -14,6 +14,7 @@ description = "Shared embedded SurrealDB engine for the JavaScript FFI shims"
 default = []
 kv-mem = ["surrealdb-core/kv-mem"]
 kv-surrealkv = ["surrealdb-core/kv-surrealkv"]
+kv-partitioned = ["surrealdb-core/kv-partitioned"]
 # Tracing spans on the engine's functions (see `surrealdb-core`'s feature). A
 # host that installs no span subscriber has no use for them.
 observability = ["surrealdb-core/observability"]

@@ -17,6 +17,7 @@ categories.workspace = true
 # a datastore; which one is selected at runtime from the endpoint scheme.
 kv-mem = ["surrealdb-core/kv-mem"]
 kv-surrealkv = ["surrealdb-core/kv-surrealkv"]
+kv-partitioned = ["surrealdb-core/kv-partitioned", "kv-surrealkv"]
 # Optional engine capabilities, forwarded to the database core.
 allocator = ["surrealdb-core/allocator"]
 allocation-tracking = ["surrealdb-core/allocation-tracking"]
