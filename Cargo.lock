@@ -8053,6 +8053,8 @@ dependencies = [
  "surrealdb-cnf",
  "surrealdb-kvs",
  "surrealdb-kvs-surrealkv",
+ "surrealdb-kvs-test",
+ "temp-dir",
  "tokio",
  "tracing",
 ]
